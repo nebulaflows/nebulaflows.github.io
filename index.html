@@ -1840,6 +1840,8 @@ box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 6px 22px rgba(110,110,255,.45);}
 input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),textarea,select{border-radius:var(--radius-sm);}
 :focus-visible{outline:2px solid #8fb4ff;outline-offset:2px;}
 @media(max-width:768px){.card,.task-card,.lt-card,.reward-card,.setup-item{-webkit-backdrop-filter:none;backdrop-filter:none;}}
+/* PERF: backdrop blur on dozens of cards is very expensive to repaint while scrolling; the page behind is a smooth gradient so the look is almost identical. Delete this one rule to restore it. */
+.card,.quote-banner,.xp-level-card,.dash-tasks-widget,.pomodoro-card,.nebula-insights-card,.reward-card,.setup-item,.lt-card,.task-card,.tasks-stat-card,.prayer-card,.ram-tracker-card,.notes-sidebar{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
 </style>
 <script>if(window.Chart)Chart.defaults.font.family="'Readex Pro','Tajawal',sans-serif";</script>
@@ -1925,7 +1927,7 @@ html[data-theme="light"] .sidebar .nav-item.active{background:linear-gradient(13
 /* إظهار المسار الفارغ لحلقة التقدم */
 window.addEventListener('load',function(){
   function ring(){
-    if(!window.Chart)return;
+    if(!window.Chart||document.hidden)return;
     var ch=Chart.getChart(document.getElementById('dashRing'));
     if(!ch)return;
     var d=ch.data.datasets[0];
@@ -3548,13 +3550,17 @@ function navigate(el, id){
 }
 function toggleSidebar(){ document.getElementById('sidebar').classList.toggle('expanded'); }
 
+/* PERF: Chart.js charts are destroyed + rebuilt on every render, so only do it for the visible section.
+   navigate() activates the target section BEFORE calling renderAll(), so a section is always fresh when opened.
+   (PDF export calls renderDashboard()/renderAnalytics() directly, so it is unaffected.) */
+function _secActive(id){ var el = document.getElementById(id); return !el || el.classList.contains('active'); }
 function renderAll(){
   populateCategorySelects();
-  renderDashboard();
+  if(_secActive('dashboard')) renderDashboard();
   renderTracker();
   renderSetup();
   renderRewards();
-  renderAnalytics();
+  if(_secActive('analytics')) renderAnalytics();
 }
 
 function populateCategorySelects(){
