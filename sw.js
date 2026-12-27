@@ -1,30 +1,24 @@
 // ===== NEBULA SERVICE WORKER (sw.js) =====
-// v7 — Matches the URL-first, zero-network-if-cached activation system.
+// v8 — Same behaviour as v7 (Supabase never intercepted, ?key= untouched,
+//      path-only shell cache key, offline fallback) with two speed fixes:
 //
-// Why this version is simple:
-//   The page (index.html) now resolves the license key in this order:
-//   URL ?key= (always wins) → Cookie → sessionStorage → localStorage,
-//   and a cached key is trusted with NO network call at all. The
-//   browser ALWAYS keeps the original ?key= in window.location.search
-//   for as long as that tab/navigation is open — the Service Worker
-//   does not need to intercept, extract, or relay that param via
-//   postMessage. Each unique ?key=... URL is just a normal navigation;
-//   the SW's job is only to make sure the app shell loads instantly,
-//   online or offline, regardless of which key is in the URL.
+//   1. NAVIGATION (the HTML page) is now "stale-while-revalidate":
+//      the cached app shell is served INSTANTLY, and a fresh copy is
+//      downloaded in the background for the next launch.
+//      Before: every launch waited for the network before showing anything.
+//      The background fetch uses cache:'no-cache' so GitHub Pages' 10-minute
+//      HTTP cache can never hand back an old index.html.
 //
-// What this file still does:
-//   • Caches the app shell (index.html) so the app loads offline.
-//   • NEVER strips the query string from the actual navigation request
-//     that's sent to the network — ?key=... reaches the page exactly
-//     as typed, every time, online or offline.
-//   • Caches the shell under a path-only key so ANY ?key=... variant of
-//     the URL still resolves to the same offline shell — every unique
-//     key is treated as a valid session because the PAGE (not the SW)
-//     is what reads and trusts that key.
-//   • Cache-first for CDN/static assets, network-first with fallback for
-//     everything else, and never intercepts Supabase API calls.
+//   2. CDN files (Chart.js, Font Awesome, fonts, Supabase lib, confetti)
+//      are now pure CACHE-FIRST. Before: every launch re-downloaded all of
+//      them in the background, competing with the app for network and CPU.
+//      To refresh them, bump CACHE_NAME below.
+//
+// HOW UPDATES REACH USERS: after you push a new index.html, the first
+// launch shows the previous version while the new one downloads; the next
+// launch shows the new version.
 
-var CACHE_NAME = 'nebula-v12-cache';
+var CACHE_NAME = 'nebula-v13-cache';
 
 // Critical shell — must succeed for SW to install (kept tiny on purpose)
 var SHELL_ASSETS = [
@@ -85,8 +79,8 @@ self.addEventListener('activate', function (event) {
 // ── HELPER: cache key for navigation (strip query string so we always
 //    match the shell regardless of ?key= or ?shortcut= params) ─────────────────
 // IMPORTANT: this ONLY affects the key used to read/write the cache.
-// The actual `fetch(request)` call below always uses the original,
-// unmodified `request` — so the network always sees the real ?key=...
+// The actual network fetch always uses the original, unmodified `request`,
+// so the page always sees the real ?key=... in window.location.search.
 function navigationCacheKey(request) {
   try {
     var url = new URL(request.url);
@@ -106,42 +100,45 @@ self.addEventListener('fetch', function (event) {
   var url = request.url;
 
   // ── UNCONDITIONAL BYPASS: Supabase API — NEVER intercept, cache, or delay ──
-  // This must be the first check so no other strategy can accidentally match a
-  // supabase.co URL. Covers all subdomains (e.g. *.supabase.co, supabase.co).
   if (url.indexOf('supabase.co') !== -1) return;
 
-  // ── Strategy A: Navigation requests (HTML page loads) — Network-First ────
-  // • Always try network first to get fresh HTML, WITH the full original
-  //   URL (including ?key=...) — nothing is stripped before this fetch.
-  // • Serve the cached shell as an offline fallback.
-  // • Cache the response under a path-only key (no query string) so
-  //   future offline loads of ANY ?key=... URL still hit the shell cache.
+  // ── Strategy A: Navigation (HTML page loads) — Stale-While-Revalidate ────
+  // • Cached shell (path-only key) is returned immediately → instant launch.
+  // • A fresh copy is fetched in the background with the FULL original URL
+  //   (including ?key=...) and stored for the next launch.
+  // • cache:'no-cache' = always revalidate with the server (cheap 304 when
+  //   unchanged), so GitHub Pages' HTTP cache can't serve a stale index.html.
+  // • First ever load (nothing cached) or cache miss → network, with the
+  //   cached shell as the offline fallback.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then(function (res) {
-          if (res && res.ok) {
-            var cacheKey = navigationCacheKey(request);
-            var clone = res.clone();
-            caches.open(CACHE_NAME).then(function (c) { c.put(cacheKey, clone); });
-          }
-          return res;
-        })
-        .catch(function () {
-          // Offline — serve the cached shell. The page itself reads
-          // ?key= straight from window.location.search, so the key
-          // survives even though we're serving a path-only cache entry.
-          var cacheKey = navigationCacheKey(request);
-          return caches.match(cacheKey)
-            .then(function (cached) {
-              return cached || caches.match('./index.html');
-            });
-        })
+      caches.match(navigationCacheKey(request)).then(function (cached) {
+        var network = fetch(request, { cache: 'no-cache' })
+          .then(function (res) {
+            if (res && res.ok) {
+              var clone = res.clone();
+              caches.open(CACHE_NAME).then(function (c) {
+                c.put(navigationCacheKey(request), clone);
+              });
+            }
+            return res;
+          });
+
+        if (cached) {
+          // Keep the worker alive until the background refresh finishes
+          event.waitUntil(network.catch(function () { /* offline: keep cached */ }));
+          return cached;
+        }
+
+        return network.catch(function () {
+          return caches.match('./index.html');
+        });
+      })
     );
     return;
   }
 
-  // ── Strategy B: CDN / static assets — Cache-First ────────────────────────
+  // ── Strategy B: CDN / static assets — Cache-First (no re-download) ───────
   var isCDN = (
     url.indexOf('fonts.googleapis.com') !== -1 ||
     url.indexOf('fonts.gstatic.com') !== -1 ||
@@ -152,17 +149,7 @@ self.addEventListener('fetch', function (event) {
   if (isCDN) {
     event.respondWith(
       caches.match(request).then(function (cached) {
-        if (cached) {
-          // Stale-while-revalidate
-          fetch(request, { mode: 'cors', credentials: 'omit' })
-            .then(function (res) {
-              if (res && res.ok) {
-                caches.open(CACHE_NAME).then(function (c) { c.put(request, res); });
-              }
-            })
-            .catch(function () {});
-          return cached;
-        }
+        if (cached) return cached;
         return fetch(request, { mode: 'cors', credentials: 'omit' })
           .then(function (res) {
             if (res && res.ok) {
