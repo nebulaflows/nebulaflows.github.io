@@ -1977,6 +1977,44 @@ window.addEventListener('load',function(){
 </div>
 <!-- ============================================================ -->
 
+<!-- ============================================================
+     EARLY UNLOCK — hides the overlay BEFORE the first paint when this
+     device was already activated, so there is no modal flash on launch.
+     The full server check still runs afterwards in the main script.
+     ============================================================ -->
+<script>
+(function () {
+  try {
+    var hint = localStorage.getItem('nebula_act_hint');
+    if (!hint) return;
+    var i = hint.indexOf('|');
+    if (i < 0) return;
+    var hintFp = hint.slice(0, i), hintKey = hint.slice(i + 1);
+
+    function djb2(str) {
+      var h = 5381;
+      for (var n = 0; n < str.length; n++) { h = ((h << 5) + h) + str.charCodeAt(n); h = h & h; }
+      return (h >>> 0).toString(36);
+    }
+    var tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+    var fp = djb2([
+      navigator.userAgent || '', navigator.platform || '', navigator.language || '',
+      (navigator.languages || []).join(','), screen.width + 'x' + screen.height,
+      screen.colorDepth || '', tz, navigator.hardwareConcurrency || ''
+    ].join('||'));
+
+    var urlKey = '';
+    try { urlKey = ((new URLSearchParams(window.location.search)).get('key') || '').trim(); } catch (e) {}
+
+    if (hintFp === fp && (!urlKey || urlKey === hintKey)) {
+      var o = document.getElementById('nebula-license-overlay');
+      if (o) { o.classList.add('hidden'); o.setAttribute('aria-hidden', 'true'); o.style.pointerEvents = 'none'; }
+    }
+  } catch (e) { /* any failure → overlay simply stays visible until the normal check finishes */ }
+})();
+</script>
+
 <nav class="sidebar" id="sidebar">
   <div class="logo-wrap" onclick="toggleSidebar()" title="Toggle Sidebar"><i class="fas fa-infinity"></i></div>
   <div class="nav-item active" onclick="navigate(this,'dashboard')"><i class="fas fa-chart-pie"></i><span class="nav-label" data-key="navDashboard">Dashboard</span></div>
@@ -5384,6 +5422,7 @@ renderAll = function() {
   }
 
   function idbSet(record) {
+    try { localStorage.setItem('nebula_act_hint', record.fingerprint + '|' + record.key); } catch (e) {}
     return idbOpen().then(function (db) {
       return new Promise(function (resolve, reject) {
         var tx = db.transaction(IDB_STORE, 'readwrite');
@@ -5395,6 +5434,7 @@ renderAll = function() {
   }
 
   function idbClear() {
+    try { localStorage.removeItem('nebula_act_hint'); } catch (e) {}
     return idbOpen().then(function (db) {
       return new Promise(function (resolve) {
         var tx = db.transaction(IDB_STORE, 'readwrite');
@@ -5407,14 +5447,15 @@ renderAll = function() {
 
   /* ── Server call: the ONLY source of truth ── */
   function verifyOnServer(key, fp) {
-    if (!_supabase) return Promise.reject(new Error('Supabase client is not available — the library failed to load. Check your internet connection or Content Security Policy.'));
-    console.log('[Nebula] Calling RPC:', RPC_VERIFY, '| key:', key, '| fp:', fp);
-    return _supabase.rpc(RPC_VERIFY, { p_key: key, p_fingerprint: fp })
-      .then(function (res) {
-        console.log('[Nebula] RPC raw response:', JSON.stringify(res));
-        if (res.error) throw res.error;
-        return res.data;
-      });
+    return _clientReady.then(function () {
+      if (!_supabase) throw new Error('Supabase client is not available — the library failed to load. Check your internet connection or Content Security Policy.');
+      console.log('[Nebula] Calling RPC:', RPC_VERIFY, '| key:', key, '| fp:', fp);
+      return _supabase.rpc(RPC_VERIFY, { p_key: key, p_fingerprint: fp });
+    }).then(function (res) {
+      console.log('[Nebula] RPC raw response:', JSON.stringify(res));
+      if (res.error) throw res.error;
+      return res.data;
+    });
   }
 
   function getUrlKey() {
@@ -5428,6 +5469,9 @@ renderAll = function() {
     var key = getUrlKey();
 
     idbGet().then(function (cached) {
+      if (cached && cached.key && cached.fingerprint === fp) {
+        try { localStorage.setItem('nebula_act_hint', fp + '|' + cached.key); } catch (e) {}
+      }
       if (key) {
         if (cached && cached.key === key && cached.fingerprint === fp) {
           hideOverlay();
@@ -5499,11 +5543,10 @@ renderAll = function() {
   }
 
   // Boot sequence: wait for Supabase, then run the activation flow
-  _initSupabaseClient().then(function () {
-    // Log Supabase endpoint so you can confirm it in the Network tab
+  var _clientReady = _initSupabaseClient().then(function () {
     console.log('[Nebula] Supabase client initialised. Endpoint:', SUPABASE_URL);
-    init();
   });
+  init(); // cached activation is checked right away; the server check waits for _clientReady
 
   if (input) {
     input.addEventListener('keydown', function (e) {
