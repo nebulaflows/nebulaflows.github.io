@@ -5464,6 +5464,30 @@ renderAll = function() {
     });
   }
 
+  /* ── Expiry helpers (subscriptions / trial) ── */
+  var EXPIRED_MSG = '⏳ انتهى اشتراكك — جدّد للمتابعة · Your subscription has expired. Renew to continue.';
+
+  function fetchExpiry(key) {
+    return _clientReady.then(function () {
+      if (!_supabase) return null;
+      return _supabase.rpc('get_license_expiry', { p_key: key });
+    }).then(function (res) {
+      if (!res || res.error || !res.data) return null;
+      var t = Date.parse(res.data);
+      return isNaN(t) ? null : t;
+    }).catch(function () { return null; });
+  }
+
+  function saveActivation(key, fp) {
+    return fetchExpiry(key).then(function (exp) {
+      return idbSet({ key: key, fingerprint: fp, confirmedAt: Date.now(), expiresAt: exp });
+    });
+  }
+
+  function isLocallyExpired(rec) {
+    return !!(rec && rec.expiresAt && Date.now() > rec.expiresAt);
+  }
+
   function getUrlKey() {
     try { return ((new URLSearchParams(window.location.search)).get('key') || '').trim(); }
     catch (e) { return ''; }
@@ -5479,7 +5503,7 @@ renderAll = function() {
         try { localStorage.setItem('nebula_act_hint', fp + '|' + cached.key); } catch (e) {}
       }
       if (key) {
-        if (cached && cached.key === key && cached.fingerprint === fp) {
+        if (cached && cached.key === key && cached.fingerprint === fp && !isLocallyExpired(cached)) {
           hideOverlay();
         } else {
           showOverlay();
@@ -5487,12 +5511,16 @@ renderAll = function() {
         }
         verifyOnServer(key, fp).then(function (status) {
           if (status === 'SUCCESS' || status === 'ALREADY_ACTIVATED') {
-            idbSet({ key: key, fingerprint: fp, confirmedAt: Date.now() });
+            saveActivation(key, fp);
             hideOverlay();
           } else if (status === 'LIMIT_REACHED') {
             idbClear();
             showOverlay();
             showMsg('🔒 This activation link has reached its device limit.', 'error');
+          } else if (status === 'EXPIRED') {
+            idbClear();
+            showOverlay();
+            showMsg(EXPIRED_MSG, 'error');
           } else {
             idbClear();
             showOverlay();
@@ -5504,6 +5532,11 @@ renderAll = function() {
           console.error('[Nebula] verifyOnServer failed. Raw error:', err);
           console.error('[Nebula] Error message:', errMsg);
 
+          if (isLocallyExpired(cached)) {
+            showOverlay();
+            showMsg(EXPIRED_MSG, 'error');
+            return;
+          }
           if (cached && cached.key === key && cached.fingerprint === fp) {
             hideOverlay(); // previously confirmed on this exact device — trust offline
             return;
@@ -5531,10 +5564,20 @@ renderAll = function() {
       }
 
       if (cached && cached.fingerprint === fp && cached.key) {
-        hideOverlay();
+        if (isLocallyExpired(cached)) {
+          showOverlay();
+          showMsg(EXPIRED_MSG, 'error');
+        } else {
+          hideOverlay();
+        }
         verifyOnServer(cached.key, fp).then(function (status) {
           if (status === 'SUCCESS' || status === 'ALREADY_ACTIVATED') {
-            idbSet({ key: cached.key, fingerprint: fp, confirmedAt: Date.now() });
+            saveActivation(cached.key, fp);
+            hideOverlay();
+          } else if (status === 'EXPIRED') {
+            idbClear();
+            showOverlay();
+            showMsg(EXPIRED_MSG, 'error');
           } else {
             idbClear();
             showOverlay();
@@ -5581,7 +5624,7 @@ renderAll = function() {
       switch (status) {
         case 'SUCCESS':
         case 'ALREADY_ACTIVATED':
-          await idbSet({ key: licenseKey, fingerprint: fp, confirmedAt: Date.now() });
+          await saveActivation(licenseKey, fp);
           input.classList.remove('lic-error');
           input.classList.add('lic-success');
           showMsg('✅ Activated! Welcome to Nebula ✨', 'success');
@@ -5590,6 +5633,12 @@ renderAll = function() {
 
         case 'LIMIT_REACHED':
           showMsg('🔒 Device limit reached for this license key.', 'error');
+          shakeInput();
+          setLoading(false);
+          break;
+
+        case 'EXPIRED':
+          showMsg(EXPIRED_MSG, 'error');
           shakeInput();
           setLoading(false);
           break;
