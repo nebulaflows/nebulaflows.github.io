@@ -5688,6 +5688,7 @@ renderAll = function() {
       }).catch(function () { /* offline or server hiccup: ignore */ });
     }
 
+    console.log('[Nebula] expiry watcher active (v1)');
     setInterval(localCheck, 20000);
     setInterval(serverCheck, 120000);
     document.addEventListener('visibilitychange', function () {
