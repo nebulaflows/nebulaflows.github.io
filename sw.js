@@ -18,7 +18,7 @@
 // launch shows the previous version while the new one downloads; the next
 // launch shows the new version.
 
-var CACHE_NAME = 'nebula-v13-cache';
+var CACHE_NAME = 'nebula-v14-cache';
 
 // Critical shell — must succeed for SW to install (kept tiny on purpose)
 var SHELL_ASSETS = [
