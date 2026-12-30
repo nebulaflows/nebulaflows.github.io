@@ -5654,6 +5654,48 @@ renderAll = function() {
     });
   }
 
+  /* ── Expiry watcher: locks the app while it is OPEN (no reload needed) ──
+     • every 20s  : local check against the saved expiry date (works offline)
+     • every 2min : server re-check when online (picks up renewals / changes) */
+  function startExpiryWatch() {
+    function overlayVisible() {
+      return overlay && !overlay.classList.contains('hidden');
+    }
+
+    function localCheck() {
+      if (overlayVisible()) return;
+      idbGet().then(function (rec) {
+        if (rec && isLocallyExpired(rec)) {
+          showOverlay();
+          showMsg(EXPIRED_MSG, 'error');
+        }
+      }).catch(function () {});
+    }
+
+    function serverCheck() {
+      if (overlayVisible() || !navigator.onLine) return;
+      idbGet().then(function (rec) {
+        if (!rec || !rec.key || !rec.fingerprint) return;
+        return verifyOnServer(rec.key, rec.fingerprint).then(function (st) {
+          if (st === 'SUCCESS' || st === 'ALREADY_ACTIVATED') {
+            saveActivation(rec.key, rec.fingerprint);
+          } else if (st === 'EXPIRED') {
+            idbClear();
+            showOverlay();
+            showMsg(EXPIRED_MSG, 'error');
+          }
+        });
+      }).catch(function () { /* offline or server hiccup: ignore */ });
+    }
+
+    setInterval(localCheck, 20000);
+    setInterval(serverCheck, 120000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) { localCheck(); serverCheck(); }
+    });
+  }
+  startExpiryWatch();
+
   /* ── Free trial (7 days): email + device fingerprint, checked server-side ── */
   window.nebulaToggleTrial = function () {
     var box = document.getElementById('lic-trial-box');
