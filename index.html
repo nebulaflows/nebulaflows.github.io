@@ -1781,6 +1781,39 @@ html[dir="ltr"] #lic-key-input { padding: 14px 16px 14px 44px; text-align: left;
 #lic-msg.lic-msg-success { color: #34d399; }
 #lic-msg.lic-msg-info    { color: #64748b; }
 
+.lic-divider {
+  display: flex; align-items: center; gap: 10px;
+  margin: 18px 0 12px; color: #475569; font-size: 12px;
+}
+.lic-divider::before, .lic-divider::after {
+  content: ''; flex: 1; height: 1px; background: rgba(255,255,255,0.08);
+}
+#lic-trial-toggle {
+  width: 100%; padding: 12px; border-radius: 12px; cursor: pointer;
+  background: transparent; color: #c4b5fd; font-family: inherit;
+  font-size: 14px; font-weight: 700;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  transition: background 0.25s, border-color 0.25s;
+}
+#lic-trial-toggle:hover { background: rgba(168, 85, 247, 0.12); border-color: #a855f7; }
+#lic-trial-box { display: none; margin-top: 12px; }
+#lic-trial-email {
+  width: 100%; background: #1a2233; color: #f0f4f8;
+  border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
+  font-family: 'Inter', 'Tajawal', sans-serif; font-size: 14px; outline: none;
+  padding: 14px 44px 14px 16px; direction: ltr; text-align: left;
+  transition: border-color 0.3s, box-shadow 0.3s;
+}
+html[dir="ltr"] #lic-trial-email { padding: 14px 16px 14px 44px; }
+#lic-trial-email::placeholder { color: #475569; }
+#lic-trial-email:focus { border-color: #a855f7; box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.18); }
+#lic-trial-btn {
+  width: 100%; padding: 13px; border: none; border-radius: 12px; cursor: pointer;
+  background: linear-gradient(135deg, #34d399, #38bdf8); color: #06222b;
+  font-family: inherit; font-size: 14px; font-weight: 800;
+}
+#lic-trial-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
 .lic-spinner {
   width: 16px; height: 16px;
   border: 2px solid rgba(255,255,255,0.3);
@@ -1968,6 +2001,24 @@ window.addEventListener('load',function(){
       <i class="fas fa-unlock-alt"></i>
       Activate
     </button>
+
+    <div class="lic-divider">أو · or</div>
+
+    <button id="lic-trial-toggle" type="button" onclick="nebulaToggleTrial()">
+      🎁 جرّب 7 أيام مجاناً · Try free for 7 days
+    </button>
+
+    <div id="lic-trial-box">
+      <div class="lic-input-wrap">
+        <i class="fas fa-envelope"></i>
+        <input id="lic-trial-email" type="email" maxlength="120"
+               placeholder="you@email.com" autocomplete="email"
+               autocapitalize="off" spellcheck="false" />
+      </div>
+      <button id="lic-trial-btn" type="button" onclick="nebulaStartTrial()">
+        ابدأ التجربة · Start trial
+      </button>
+    </div>
 
     <div id="lic-msg" class="lic-msg-info"></div>
 
@@ -5602,6 +5653,67 @@ renderAll = function() {
       if (e.key === 'Enter') { e.preventDefault(); nebulaActivate(); }
     });
   }
+
+  /* ── Free trial (7 days): email + device fingerprint, checked server-side ── */
+  window.nebulaToggleTrial = function () {
+    var box = document.getElementById('lic-trial-box');
+    if (!box) return;
+    box.style.display = (box.style.display === 'block') ? 'none' : 'block';
+    if (box.style.display === 'block') {
+      var em = document.getElementById('lic-trial-email');
+      if (em) em.focus();
+    }
+  };
+
+  window.nebulaStartTrial = async function () {
+    var emailEl = document.getElementById('lic-trial-email');
+    var tbtn    = document.getElementById('lic-trial-btn');
+    if (!emailEl || !tbtn) return;
+
+    var email = (emailEl.value || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      showMsg('✉️ اكتب بريداً صحيحاً · Enter a valid email.', 'error');
+      return;
+    }
+
+    tbtn.disabled = true;
+    showMsg('...', 'info');
+    var fp = getFingerprint();
+
+    try {
+      var res = await _clientReady.then(function () {
+        if (!_supabase) throw new Error('Supabase client is not available.');
+        return _supabase.rpc('start_trial', { p_email: email, p_fingerprint: fp });
+      });
+      if (res.error) throw res.error;
+      var data = res.data || {};
+
+      if (data.status === 'STARTED' || data.status === 'RESUME') {
+        var st = await verifyOnServer(data.key, fp);
+        if (st === 'SUCCESS' || st === 'ALREADY_ACTIVATED') {
+          await saveActivation(data.key, fp);
+          showMsg('✅ بدأت تجربتك المجانية · Your free trial has started ✨', 'success');
+          setTimeout(hideOverlay, 900);
+        } else if (st === 'EXPIRED') {
+          showMsg(EXPIRED_MSG, 'error');
+        } else if (st === 'LIMIT_REACHED') {
+          showMsg('🔒 Device limit reached for this trial.', 'error');
+        } else {
+          showMsg('⚠️ Unexpected response. Please try again.', 'error');
+        }
+      } else if (data.status === 'TRIAL_USED') {
+        showMsg('🔒 هذا البريد أو الجهاز استعمل التجربة من قبل · Trial already used. Subscribe to continue.', 'error');
+      } else if (data.status === 'INVALID_EMAIL') {
+        showMsg('✉️ اكتب بريداً صحيحاً · Enter a valid email.', 'error');
+      } else {
+        showMsg('⚠️ Unexpected response. Please try again.', 'error');
+      }
+    } catch (err) {
+      console.error('[Nebula] Trial error:', err);
+      showMsg('⚠️ Network error. Check your connection and try again.', 'error');
+    }
+    tbtn.disabled = false;
+  };
 
   window.nebulaActivate = async function () {
     if (!input || !btn) return;
